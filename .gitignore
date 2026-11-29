@@ -1,0 +1,55 @@
+# --- Секреты и переменные окружения ---
+.env
+.env.*
+!.env.example
+
+# --- Poetry и виртуальные окружения ---
+.venv/
+venv/
+env/
+.poetry/
+*.egg-info/
+dist/
+build/
+
+# --- Python кэш и артефакты ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# --- Тесты, линтеры и типизация ---
+.pytest_cache/
+.coverage
+htmlcov/
+coverage.xml
+.ruff_cache/
+.mypy_cache/
+.tox/
+
+# --- Docker и локальные данные сервисов (Postgres / Redis) ---
+# Если монтируешь volumes в локальную папку проекта (например, ./pgdata или ./redis_data)
+pgdata/
+postgres_data/
+redis_data/
+*.rdb
+*.aof
+docker-compose.override.yml
+
+# --- Базы данных (если локально запускался sqlite) ---
+*.sqlite
+*.sqlite3
+*.db
+
+# --- IDE и ОС ---
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# --- Логи ---
+logs/
+*.log
