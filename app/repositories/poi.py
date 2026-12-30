@@ -4,6 +4,7 @@ from sqlalchemy import select, delete, update, func
 from app.models.poi import PointsOfInterest
 from app.models.country import Country
 from app.schemas.poi import POICreate
+from app.core.exceptions import GeometryValidationError, NotFoundError
 
 class POIRepository:
 
@@ -32,7 +33,7 @@ class POIRepository:
             "description": row.description,
             "category": row.category.value,  # Достаем значение из Enum
             "points_value": row.points_value,
-            "location": json.loads(row.location)
+            "location": self._parse_location(row.location)
         }
 
 
@@ -56,44 +57,69 @@ class POIRepository:
                 "description": row.description,
                 "category": row.category.value,
                 "points_value": row.points_value,
-                "location": json.loads(row.location)
+                "location": self._parse_location(row.location)
             }
             for row in rows
         ]
 
+    async def create_poi(self, db: AsyncSession, data: dict) -> dict:
+        country_id = data["country_id"]
+        location = data["location"]  # ожидается {"type": "Point", "coordinates": [lng, lat]}
 
-    async def create_poi(self, db: AsyncSession, poi_in: POICreate) -> PointsOfInterest:
-        # Обращаемся к location через точку, как к атрибуту Pydantic-модели
-        location_str = json.dumps(poi_in.location)
-        geom = func.ST_SetSRID(func.ST_GeomFromGeoJSON(location_str), 4326)
+        if not location or location.get("type") != "Point":
+            raise GeometryValidationError("Location must be a GeoJSON Point")
 
-        check_statement = select(
-            func.ST_Intersects(Country.detailed_geometry, Country.geometry),
-            geom
-        ).where(Country.id == poi_in.country_id)
+        coords = location.get("coordinates")
+        if not isinstance(coords, (list, tuple)) or len(coords) != 2:
+            raise GeometryValidationError("Point coordinates must be [lng, lat]")
 
-        result = await db.execute(check_statement)
-        is_inside = result.scalar()
+        lng, lat = coords
+        if not (-180 <= lng <= 180 and -90 <= lat <= 90):
+            raise GeometryValidationError("Coordinates are out of WGS84 bounds")
 
-        if is_inside is None:
-            raise ValueError("Country geometry does found in DB")
-
-        if not is_inside:
-            raise ValueError("POI location is outside the country geometry")
-
-        new_poi = PointsOfInterest(
-            name=poi_in.name,
-            country_id=poi_in.country_id,
-            description=poi_in.description,
-            category=poi_in.category,
-            points_value=poi_in.points_value,
-            location=geom
+        country_geom = func.coalesce(Country.detailed_geometry, Country.geometry)
+        poi_geom = func.ST_SetSRID(
+            func.ST_GeomFromGeoJSON(json.dumps({"type": "Point", "coordinates": [lng, lat]})),
+            4326,
         )
 
-        db.add(new_poi)
+        stmt = (
+            select(
+                Country.id,
+                country_geom.isnot(None).label("has_geom"),
+                func.ST_Covers(country_geom, poi_geom).label("is_inside"),
+            )
+            .where(Country.id == country_id)
+        )
+        row = (await db.execute(stmt)).first()
+
+        if row is None:
+            raise NotFoundError(f"Country with id={country_id} not found")
+        if not row.has_geom:
+            raise GeometryValidationError(f"Country id={country_id} has no geometry")
+        if not bool(row.is_inside):
+            raise GeometryValidationError("POI location is outside the selected country boundaries")
+
+        poi = PointsOfInterest(
+            name=data["name"],
+            country_id=country_id,
+            description=data.get("description"),
+            category=data["category"],
+            points_value=data.get("points_value", 10),
+            location=poi_geom,
+        )
+        db.add(poi)
         await db.commit()
-        await db.refresh(new_poi)
-        return new_poi
+        await db.refresh(poi)
+
+        return await self.get_poi_by_id(db, poi.id)
+
+    @staticmethod
+    def _parse_location(raw_location: str | None) -> dict | None:
+        if not raw_location:
+            return None
+        return json.loads(raw_location)
+
 
     async def update_poi(self, db: AsyncSession, poi_id: int, update_data: dict):
         if not update_data:
